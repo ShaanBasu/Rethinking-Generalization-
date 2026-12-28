@@ -287,36 +287,157 @@ Failures are data. Recording them saves time later.
 6. **`%load_ext autoreload` fails on Kaggle (Python 3.13):** the extension imports the removed `imp`
    module. Use `importlib.reload` instead.
 
-## 2026-12-25 - Phase 3: model and weight-access tools (in progress)
+## 2026-12-28 - Phase 3: the model, the weight tools, and the initial spectra
 
-**Goal:** Build the CNN and the helpers for reading and snapshotting its weights, and verify everything
-before any training.
+**Goal:** Build the CNN and the helpers for reading and snapshotting its weights, then verify
+everything *before any training*. At no point in this phase was a single weight updated by
+learning: the model was only built, inspected and (for the loss check) run forward.
 
-**Hand-calculated table (fill in before coding):**
+### 1. The model (`src/model.py`)
 
-| Layer | Input (C,H,W) | Output | Parameters | Matrix View
-|---|---|---|---|
-| conv1 | (3,32,32) | (64,32,32) | 1792 | (64x27)
-| pool | (64,32,32) | (64,16,16) | 0 |
-| conv2 | (64,16,16) | (128,16,16) | 73856 | (128x576)
-| pool | (128,16,16) | (128,8,8) | 0 |
-| conv3 | (128,8,8) | (256,8,8) | 295168 | (256x1152)
-| pool | (256,8,8) | (256,4,4) | 0 |
-| flatten | (256,4,4) | 4096 | 0 |
-| fc1 | 4096 | 512 | 2097664 | (512x4096)
-| fc2 | 512 | 10 | 5130 | (10x512)
-| **Total** | | | 2473610 |
+SmallCNN: three conv blocks (3x3 conv, padding 1, ReLU, 2x2 max-pool) with 64 / 128 / 256 channels,
+then fc 4096 -> 512 -> 10. Biases on; no BatchNorm; no dropout; PyTorch default initialisation;
+raw logits out (no softmax, because CrossEntropyLoss applies it internally).
 
-**Gate checks (fill in the numbers):**
-- Parameter count: hand [ ] vs code [ ]
-- Output shape for a batch of 8: [ ]
-- Snapshot test (snapshot unchanged while live weights change): [ ]
-- Same seed identical / different seed different: [ ] / [ ]
-- Initial loss on 256 real training images (expect about 2.30): [ ]
-- Initial weight std per layer vs 1/sqrt(3*fan_in): conv1 [ ] conv2 [ ] conv3 [ ] fc1 [ ] fc2 [ ]
-- Initial stable rank per layer (prediction about 10 / 59 / 118 / 279 / 8): [ ]
-- Initial effective rank per layer: [ ]
+Hand calculation (done before coding), all matched by the code:
 
-**Surprises / problems:** [ ]
+| Layer | Input (C,H,W) | Output | Parameters | Matrix view (rows x cols) |
+|---|---|---|---|---|
+| conv1 | (3,32,32) | (64,32,32) | 1,792 | 64 x 27 |
+| pool | (64,32,32) | (64,16,16) | 0 | |
+| conv2 | (64,16,16) | (128,16,16) | 73,856 | 128 x 576 |
+| pool | (128,16,16) | (128,8,8) | 0 | |
+| conv3 | (128,8,8) | (256,8,8) | 295,168 | 256 x 1152 |
+| pool | (256,8,8) | (256,4,4) | 0 | |
+| flatten | (256,4,4) | 4096 | 0 | |
+| fc1 | 4096 | 512 | 2,097,664 | 512 x 4096 |
+| fc2 | 512 | 10 | 5,130 | 10 x 512 |
+| **Total** | | | **2,473,610** | |
 
-**Next:** Phase 4, training loop with instrumentation.
+fc1 holds 84.8% of all parameters. With 10,000 training images this is about 250 parameters per
+image, so the network has far more capacity than data, the condition under which Zhang et al.
+show random labels can be fitted.
+
+### 2. Weight helpers (`src/weights.py`)
+
+`get_weight_layers(model)` returns the five (name, weight) pairs in order, `matrix_view(w)` reshapes a
+weight to `out x (everything else)`, and `snapshot(model)` returns independent copies of all ten
+parameters (weights and biases).
+
+### 3. Verification results (init seed 200 unless stated)
+
+| Check | Result |
+|---|---|
+| Parameter count, code vs hand | 2,473,610 both |
+| Number of named parameters | 10 (weight and bias for 5 layers) |
+| Output shape for a batch of 8 | (8, 10) |
+| Output is raw logits (row sums are not 1) | Yes |
+| Every parameter receives a gradient after backward() | Yes (empty list of parameters without grad) |
+| Intermediate shape trace, layer by layer | Matches the hand table exactly |
+| Matrix views | conv1 (64,27), conv2 (128,576), conv3 (256,1152), fc1 (512,4096), fc2 (10,512): all OK |
+| Snapshot independence (against an independent copy taken before the change) | snapshot unchanged: True; live model changed: True |
+| Snapshot contains weights and biases | True (10 entries) |
+| Same seed gives identical weights | True |
+| Different seed gives different weights | True |
+| Initial loss, first 256 training images, true labels | 2.3045 (chance level ln 10 = 2.3026) |
+
+**Initial weight scale.** PyTorch's default init draws weights uniformly from [-b, b] with
+b = 1/sqrt(fan_in), whose standard deviation is 1/sqrt(3 * fan_in). fan_in = number of inputs to one
+output unit (in x k x k for conv, in_features for linear).
+
+| Layer | fan_in | Predicted std | Measured std | Ratio |
+|---|---|---|---|---|
+| conv1 | 27 | 0.11111 | 0.11329 | 1.020 |
+| conv2 | 576 | 0.02406 | 0.02402 | 0.999 |
+| conv3 | 1152 | 0.01701 | 0.01702 | 1.000 |
+| fc1 | 4096 | 0.00902 | 0.00902 | 1.000 |
+| fc2 | 512 | 0.02552 | 0.02541 | 0.996 |
+
+**Initial spectra of the weight matrices (seed 200).**
+
+| Layer | Matrix | Stable rank (measured) | Stable rank (predicted) | Effective rank | Max possible | Effective / max |
+|---|---|---|---|---|---|---|
+| conv1 | 64 x 27 | 11.8 | 9.9 | 25.3 | 27 | 94% |
+| conv2 | 128 x 576 | 60.2 | 59.1 | 124.3 | 128 | 97% |
+| conv3 | 256 x 1152 | 120.3 | 118.3 | 248.4 | 256 | 97% |
+| fc1 | 512 x 4096 | 279.5 | 279.5 | 503.7 | 512 | 98% |
+| fc2 | 10 x 512 | 8.4 | 7.7 | 10.0 | 10 | about 100% |
+
+The rank functions were first tested on matrices with known answers: identity 10x10 gives 10 and 10;
+diag(5,5) gives 2 and 2; diag(7,1) gives 1.0204 and 1.4576; a rank-1 matrix gives 1 and 1
+(columns: stable rank, effective rank).
+
+### 4. Findings
+
+- The measurement pipeline works on real weights: stable ranks of conv2, conv3 and fc1 are within
+  2% of the random-matrix prediction, fc2 within 9%.
+- conv1 is 19% above prediction for seed 200. It is the smallest matrix, where the asymptotic formula
+  is least accurate (finite-size effects tend to push stable rank up) and one seed fluctuates by a few
+  percent. Check: stable rank of conv1 averaged over seeds 200-209 = 10.91.
+- **Ceiling effect.** The effective rank of W starts at 94-100% of its maximum, so training can raise
+  it by at most a few percent. The effective rank of the update dW = W - W0 starts at zero change and has
+  the full range available, so dW is the more informative quantity for H2. (This was in the plan and is
+  now supported by data.)
+- **Scale differences.** conv1 weights start about 12x larger than fc1 weights, so equal absolute
+  movement means very different things in different layers. H1 therefore uses distance relative to
+  ||W0||_F.
+
+### 5. What I learned (concepts, in my own words)
+
+**Parameters of a conv layer.** One filter looks at all input channels at once, so it holds
+in x k x k weights plus one bias; a layer has one filter per output channel. The image height and width
+never appear, because the same filter slides over the whole image (weight sharing). A linear layer has
+a separate weight for every input-output pair, so it scales as in x out. That is why fc1 dominates the
+parameter count. In the matrix view of a conv layer, each row is one flattened filter.
+
+**Choices versus forced values.** Free design choices: number of filters, kernel size, padding, hidden
+width. Forced: 3 input channels (RGB), each layer's input is the previous output, fc1's input equals the
+flattened size, the last output is 10 (classes).
+
+**Output size.** floor((H + 2*padding - kernel) / stride) + 1. With kernel 3, padding 1, stride 1 the size
+is unchanged, so only the 2x2 pools shrink the image (32 -> 16 -> 8 -> 4).
+
+**Singular values.** Any matrix W rotates, then stretches along perpendicular axes, then rotates again.
+The stretch factors s1 >= s2 >= ... are its singular values, and the ordered list is its spectrum. They
+describe how strongly the layer uses each of its independent directions; a tiny value means that
+direction is nearly ignored. The squared Frobenius norm of W equals the sum of the squared singular
+values: the layer's total "energy", divided among directions by the spectrum.
+
+**Stable rank** = ||W||_F^2 / s1^2: how many times bigger the total energy is than the energy of the
+single strongest direction. It is 1 when one direction holds everything and r when r directions share it
+equally. It is dominated by the top singular value and ignores the shape of the tail.
+
+**Effective rank** = exp(entropy of p_i), with p_i = s_i / sum of s: treat the normalised singular values
+as a distribution; the exponential of its entropy is the number of equally important directions. It looks
+at the whole spectrum, so it is more sensitive to the tail. Example, diag(7,1): stable rank 1.02,
+effective rank 1.46. I report both so that the result does not hinge on one definition.
+
+**Predict, then measure.** For a random m x n matrix, the largest singular value is about
+sigma*(sqrt m + sqrt n) and the squared Frobenius norm about m*n*sigma^2, so stable rank is about
+m*n / (sqrt m + sqrt n)^2 and does not depend on the weight scale. Matching the prediction is evidence
+that both the code and my understanding are right; a mismatch would point to a bug or a gap in my
+understanding.
+
+**detach versus clone.** detach() gives a tensor that shares memory with the original (it follows it);
+clone() makes an independent copy. A snapshot of W0 must be a clone, or it would change as the model
+trains and the distance from initialisation would always read zero.
+
+**Seeds.** The seed must be set before the model is built, because that is when the initial weights are
+drawn. Same seed gives identical W0 on any session.
+
+### 6. Problems and fixes
+
+- **Bugs found while writing the model:** nn.Flatten used where nn.Linear was meant (it has no weights,
+  and the parameter count would have shown only 6 entries instead of 10); padding passed positionally into
+  the stride slot of Conv2d; pool size 3 instead of 2; a ReLU on the output layer; hard-coded 4096 and 10
+  instead of values derived from the constructor arguments.
+- **A bug in `matrix_view`:** `w.shape[0, -1]` (misplaced bracket) instead of `w.reshape(w.shape[0], -1)`.
+- **My first snapshot test failed although the function was correct.** It checked
+  (weights + 1.0) - 1.0 == original with exact equality, but float32 rounding makes that false. Fixed by
+  comparing with an independent copy made before the change. Lesson: do not use exact equality on the
+  result of floating-point arithmetic; compare to an untouched reference or use allclose.
+- **`rank` functions:** `log` and `exp` were undefined (needed torch.log / torch.exp), there was no guard
+  against log(0), and Python's built-in `sum` was used on a tensor.
+
+**Phase 3 gate: passed.** Next: Phase 4, the training loop with instrumentation (gradient norms,
+distance from W0, path length, loss milestones).
