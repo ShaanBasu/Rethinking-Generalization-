@@ -19,6 +19,7 @@ def make_run_config(base, p , s):
     config["run_id"] = run_id
     config["run_dir"] = os.path.join(config["output"]["results_dir"], run_id)
     
+    validate(config)
     return config
     
 #Checks that the 4 seeds are all different and the batch and max epochs are positive
