@@ -1,0 +1,13 @@
+{
+    "data":{
+        "data_root": "/kaggle/working/data",
+        "subset_path": "assets/subset_indices.npy"
+    },
+    "model": {"c1": 64, "c2": 128, "c3": 256, "hidden": 512, "num_classes":10},
+    "optimizer": {"name": "sgd", "lr": 0.01, "momentum": 0.9,
+                   "weight_decay": 0.0, "lr_schedule": "constant"},
+    "training": {"batch_size": 128, "max_epochs": 300, "stop_train_acc": 0.99, "eval_batch_size": 1000},
+    "milestones": {"train_loss_thresholds": [2.0,1.0,0.5,0.1]},
+    "output":{"results_dir": "results"},
+    "notes": "lr, batch_size, max_epochs and thresholds are PLACEHOLDERS"
+}
