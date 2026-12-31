@@ -63,7 +63,7 @@ def setup_run(cfg, device):
 def get_environment(device):
     try:
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text = True).strip()
-        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], text= True).strip())
+        dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text= True).strip())
         
     except Exception:
         commit, dirty = "unknown", None
